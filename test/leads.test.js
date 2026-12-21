@@ -135,3 +135,122 @@ test('late night migration', async () => {
 
   await t.close();
 });
+
+test('notes content for lead 0 is not null', async () => {
+  const t = await startTestServer();
+  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+
+  t.db
+    .prepare('INSERT INTO leads (id, name, email, message, team, owner_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(0, 'Lead Zero', 'lead0@mail.example', 'Need pricing details', 'sales', 1, '2026-12-20T10:00:00.000Z');
+
+  const createNoteRes = await t.request('/api/leads/0/notes', {
+    method: 'POST',
+    userId: 1,
+    body: { text: 'Initial follow-up note' },
+  });
+  assert.equal(createNoteRes.status, 201);
+
+  const res = await t.request('/api/leads/0', { userId: 1 });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.id, 0);
+  assert.equal(res.body.notes.length, 1);
+  for (const note of res.body.notes) {
+    assert.notEqual(note.text, null);
+  }
+  assert.equal(res.body.notes[0].text, 'Initial follow-up note');
+
+  const dbNotes = t.db.prepare('SELECT content FROM notes WHERE lead_id = 0').all();
+  assert.equal(dbNotes.length, 1);
+  for (const row of dbNotes) {
+    assert.notEqual(row.content, null);
+  }
+
+  await t.close();
+});
+
+test('duplicate submission_id returns existing lead without creating a duplicate or resending email', async () => {
+  const t = await startTestServer();
+  const payload = {
+    name: 'Test Person',
+    email: 'test@mail.example',
+    message: 'Hello',
+    submission_id: 'sub-uuid-123',
+  };
+
+  const first = await t.request('/api/leads', { method: 'POST', body: payload });
+  assert.equal(first.status, 201);
+
+  const second = await t.request('/api/leads', { method: 'POST', body: payload });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.id, first.body.id);
+
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+
+  await t.close();
+});
+
+test('enquiries without submission_id and with distinct submission_ids create separate leads', async () => {
+  const t = await startTestServer();
+
+  const res1 = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'A', email: 'a@mail.example', message: 'One' },
+  });
+  const res2 = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'B', email: 'b@mail.example', message: 'Two', submission_id: '' },
+  });
+  const res3 = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'C', email: 'c@mail.example', message: 'Three', submission_id: 'sub-1' },
+  });
+  const res4 = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'D', email: 'd@mail.example', message: 'Four', submission_id: 'sub-2' },
+  });
+
+  assert.equal(res1.status, 201);
+  assert.equal(res2.status, 201);
+  assert.equal(res3.status, 201);
+  assert.equal(res4.status, 201);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 4);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 4);
+
+  await t.close();
+});
+
+test('concurrent duplicate submission_id hitting unique constraint returns existing lead', async () => {
+  const t = await startTestServer();
+  const submissionId = 'sub-race-456';
+
+  const first = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Race', email: 'race@mail.example', message: 'Hi', submission_id: submissionId },
+  });
+  assert.equal(first.status, 201);
+
+  // Simulate a pre-insert SELECT miss so execution reaches the INSERT and hits the UNIQUE index.
+  let skippedFirstSelect = false;
+  const origPrepare = t.db.prepare.bind(t.db);
+  t.db.prepare = (sql) => {
+    const stmt = origPrepare(sql);
+    if (!skippedFirstSelect && sql.includes('SELECT id FROM leads WHERE submission_id = ?')) {
+      skippedFirstSelect = true;
+      return { get: () => undefined };
+    }
+    return stmt;
+  };
+
+  const second = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Race', email: 'race@mail.example', message: 'Hi', submission_id: submissionId },
+  });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.id, first.body.id);
+  assert.equal(origPrepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+  assert.equal(origPrepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+
+  await t.close();
+});

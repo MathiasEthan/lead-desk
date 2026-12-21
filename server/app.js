@@ -41,22 +41,42 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
       return res.status(400).json({ error: 'Name, a valid email and a message are required' });
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
+    const submissionId =
+      submission_id != null && String(submission_id).trim() !== '' ? String(submission_id).trim() : null;
 
+    const findExistingLead = () =>
+      submissionId ? db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(submissionId) : null;
+
+    const existing = findExistingLead();
+    if (existing) {
+      return res.status(200).json({ id: existing.id });
+    }
+
+    let result;
+    try {
+      result = db
+        .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submissionId);
+    } catch (err) {
+      // Handle concurrent duplicate submissions racing past the pre-insert SELECT.
+      if (submissionId && (err.errcode === 2067 || err.message?.includes('UNIQUE constraint failed'))) {
+        const duplicate = findExistingLead();
+        if (duplicate) {
+          return res.status(200).json({ id: duplicate.id });
+        }
+      }
+      throw err;
+    }
+
+    if (clock().toDateString() !== counterDay) {
+      counterDay = clock().toDateString();
+      leadsToday = 0;
+    }
     await mailer.send({
       to: email,
       subject: 'Thanks for your enquiry',
       body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
     });
-
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
-
-    if (clock().toDateString() !== counterDay) {
-      counterDay = clock().toDateString();
-      leadsToday = 0;
-    }    
-  
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });

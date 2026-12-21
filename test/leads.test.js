@@ -254,3 +254,59 @@ test('concurrent duplicate submission_id hitting unique constraint returns exist
 
   await t.close();
 });
+
+test('leadsToday stays accurate across multiple instances, cold starts, and duplicate submissions', async (t) => {
+  const server1 = await startTestServer();
+  t.after(() => server1.close());
+  assert.deepEqual((await server1.request('/api/stats')).body, { leadsToday: 0 });
+
+  const create1 = await server1.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Lead 1', email: 'lead1@mail.example', message: 'Hi', submission_id: 'dup-1' },
+  });
+  assert.equal(create1.status, 201);
+  assert.deepEqual((await server1.request('/api/stats')).body, { leadsToday: 1 });
+
+  // Simulate a cold-started / second Lambda instance sharing the same database.
+  const server2 = await startTestServer({ db: server1.db });
+  t.after(() => server2.close());
+  assert.deepEqual((await server2.request('/api/stats')).body, { leadsToday: 1 });
+
+  // Duplicate retry should not increment the counter.
+  const dup = await server2.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Lead 1', email: 'lead1@mail.example', message: 'Hi', submission_id: 'dup-1' },
+  });
+  assert.equal(dup.status, 200);
+  assert.deepEqual((await server1.request('/api/stats')).body, { leadsToday: 1 });
+
+  // A new lead created on server2 must be visible on server1 immediately.
+  const create2 = await server2.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'Lead 2', email: 'lead2@mail.example', message: 'Hello' },
+  });
+  assert.equal(create2.status, 201);
+  assert.deepEqual((await server1.request('/api/stats')).body, { leadsToday: 2 });
+  assert.deepEqual((await server2.request('/api/stats')).body, { leadsToday: 2 });
+});
+
+test('leadsToday counts only today leads and resets when the day changes', async (t) => {
+  let now = new Date('2026-12-21T12:00:00.000Z');
+  const srv = await startTestServer({ clock: () => now });
+  t.after(() => srv.close());
+
+  const insertLead = srv.db.prepare(
+    'INSERT INTO leads (name, email, message, team, created_at) VALUES (?, ?, ?, ?, ?)',
+  );
+  insertLead.run('Yesterday', 'y@mail.example', 'Old', 'sales', '2026-12-20T12:00:00.000Z');
+  insertLead.run('Today 1', 't1@mail.example', 'New 1', 'sales', '2026-12-21T10:00:00.000Z');
+
+  assert.deepEqual((await srv.request('/api/stats')).body, { leadsToday: 1 });
+
+  insertLead.run('Today 2', 't2@mail.example', 'New 2', 'sales', '2026-12-21T15:00:00.000Z');
+  assert.deepEqual((await srv.request('/api/stats')).body, { leadsToday: 2 });
+
+  // Advance to the next day without any POST /api/leads.
+  now = new Date('2026-12-22T12:00:00.000Z');
+  assert.deepEqual((await srv.request('/api/stats')).body, { leadsToday: 0 });
+});

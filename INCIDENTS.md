@@ -42,6 +42,8 @@ The fix was obvious, the query was checking the newly created `content` column, 
 - In `server/migrations/003_notes_content.sql`, changed `UPDATE notes SET content = body WHERE content IS NOT NULL;` to `UPDATE notes SET content = body WHERE body IS NOT NULL;`.
 - Added a test in `test/leads.test.js` verifying note `text` and `content` are non-null when creating and reading notes.
 
+NOTE: A new migration would need to be applied on the production database with the new query `UPDATE notes SET content = body WHERE body IS NOT NULL;`, or one can just restart the server, as migrations are applied upon initialization. 
+
 ## 6. "Some people get our thank-you message twice, and their lead shows up twice in the list."
 
 The fix was not apparent instantly. First I moved the confirmation to execute after the record was created, and then after that, upon examining how this was being called I realised it was creating a unique ID at submission time, and not checking for duplicates before inserting, which is not good practice. So I added a duplicate check and a new migration where it enforces the unique index. The migration will fail if the production database already has duplicate values.

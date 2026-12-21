@@ -10,8 +10,10 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   app.use(express.json());
 
   // Counter for the dashboard. Reset when the day changes.
-  let leadsToday = 0;
-  let counterDay = clock().toDateString();
+
+  let counterDay = clock().toISOString().slice(0, 10);
+  let {count} = db.prepare('SELECT COUNT(*) AS count FROM leads WHERE created_at LIKE ?').get(counterDay + '%');
+  let leadsToday = count 
 
   function currentUser(req) {
     const id = Number(req.get('x-user-id'));
@@ -53,8 +55,8 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     if (clock().toDateString() !== counterDay) {
       counterDay = clock().toDateString();
       leadsToday = 0;
-    }
-    leadsToday += 1;
+    }    
+  
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });

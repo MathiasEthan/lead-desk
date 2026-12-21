@@ -1,12 +1,11 @@
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const SALES_HEAD = 'sales-head@leaddesk.example';
 
 // The daily summary covers "yesterday" in India (IST).
 export function digestWindow(now = new Date()) {
-  const ymd = new Date(now.getTime() - 24 * 60 * 60 * 1000 + IST_OFFSET_MS).toISOString().slice(0, 10);
+  const ymd = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   // The server runs in the Mumbai region, so local midnight is IST midnight.
   const start = new Date(`${ymd}T00:00:00`);
-  const end = new Date(`${ymd}T23:59:59.999+05:30`);
+  const end = new Date(`${ymd}T23:59:59.999`);
   return { ymd, start, end };
 }
 

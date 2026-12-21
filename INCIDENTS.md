@@ -2,11 +2,11 @@
 
 ## 1. "Leads that come in late at night are missing from the next morning's summary."
 
-The fix was to remove the offsets and keep the digest in UTC. The issue was found when exploring the summary/digest code. It was not clear at first, but then further explanation of the code (via antigravity) along with the realisation that the assumption of AWS lambda times being local was wrong, helped guide the fix.
+The issue was found when exploring the summary/digest code. AWS Lambda runs in UTC even in `ap-south-1`, so `digestWindow` parsing `start` (`${ymd}T00:00:00`) without a timezone offset caused `start` to resolve to `00:00 UTC` (`05:30 IST`), silently dropping leads created between `00:00` and `05:29 IST` (late night / post-midnight). After initially experimenting with removing offsets (`47d781b`), the final fix explicitly anchors the entire digest window (`ymd`, `start`, and `end`) to IST (`+05:30`) regardless of the server's local timezone.
 
-**Fix summary (commit `47d781b`):**
-- In `server/lib/digest.js` (`digestWindow`), removed `IST_OFFSET_MS` and the `+05:30` offset on `end`, calculating `ymd`, `start`, and `end` without timezone offsets.
-- Added the `late night migration` test in `test/leads.test.js` verifying late-night leads and `POST /api/internal/digest`.
+**Fix summary (`47d781b`, updated):**
+- In `server/lib/digest.js` (`digestWindow`), restored `IST_OFFSET_MS` when computing `ymd` ("yesterday" in IST) and used explicit `+05:30` offsets on both `start` (`${ymd}T00:00:00.000+05:30`) and `end` (`${ymd}T23:59:59.999+05:30`).
+- Updated `test/leads.test.js` (`daily digest covers full yesterday IST window including late night under UTC server timezone`) to set `TZ=UTC`, seed leads across IST day boundaries (`00:15`, `02:30`, `14:00`, `23:50` IST vs prior/next day), and assert exact inclusion/exclusion.
 
 ## 2. "The Leads today counter sometimes drops back to zero on the live site. It works fine on the developer's laptop."
 
@@ -27,10 +27,12 @@ The fix was apparent, running a query within a `.map` is bad practice, so I ran 
 
 ## 4. "A sales manager says she can see leads that belong to the Accounts team."
 
-Again, the fix was obvious when looking at `access.js`. I added the necessary second conditions for a manager, to align with the comments above, as the previous condition just had manager and admin in a single or condition.
+Again, the fix was obvious when looking at `access.js`. I added the necessary second conditions for a manager, to align with the comments above, as the previous condition just had manager and admin in a single or condition. In addition, `GET /api/leads/:id` and `POST /api/leads/:id/notes` were also scoped with `leadScope` so managers and members cannot access out-of-scope leads directly by ID.
 
-**Fix summary (commit `47d781b`):**
-- In `server/lib/access.js` (`leadScope`), separated `manager` from `admin` (`if (user.role === 'admin' || user.role === 'manager')`) so `admin` sees all leads (`1 = 1`) and `manager` is scoped with `else if (user.role == 'manager') return { where: 'leads.team = ?', params: [user.team] };`.
+**Fix summary (`47d781b`, updated):**
+- In `server/lib/access.js` (`leadScope`), separated `manager` from `admin` (`if (user.role === 'admin' || user.role === 'manager')`) so `admin` sees all leads (`1 = 1`) and `manager` is scoped to `leads.team = ?` (`[user.team]`).
+- In `server/app.js`, added `findScopedLead` and used it in `GET /api/leads/:id` and `POST /api/leads/:id/notes` to enforce `leadScope(req.user)`.
+- Added `sales manager only sees sales leads and cannot access accounts leads` in `test/leads.test.js` verifying list, detail, and note scoping across roles and teams.
 
 ## 5. "After the latest database migration, the notes on every lead show up empty."
 

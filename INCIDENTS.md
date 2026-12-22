@@ -35,8 +35,7 @@ Again, the fix was obvious when looking at `access.js`. I added the necessary se
 - Added `sales manager only sees sales leads and cannot access accounts leads` in `test/leads.test.js` verifying list, detail, and note scoping across roles and teams.
 
 ## 5. "After the latest database migration, the notes on every lead show up empty."
-
-The fix was obvious, the query was checking the newly created `content` column, which would obviously be null. Changing `content` to `body` in the condition fixed the issue.
+The query was checking the newly created `content` column, which would obviously be null. Changing `content` to `body` in the condition fixed the issue.
 
 **Fix summary (commit `adf5fb5`):**
 - In `server/migrations/003_notes_content.sql`, changed `UPDATE notes SET content = body WHERE content IS NOT NULL;` to `UPDATE notes SET content = body WHERE body IS NOT NULL;`.
